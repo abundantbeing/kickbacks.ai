@@ -5,7 +5,10 @@
 //     "backendBaseUrl":      "https://kickbacks-backend-gmdaqm2c7q-uw.a.run.app",
 //     "localVsixPath":       "C:/path/to/kickbacks.vsix", // mtime-watched
 //     "updatePollIntervalMs": 90000,                   // remote poll cadence
-//     "debugMode":           false                     // enable dlog writes (debug logging)
+//     "debugMode":           false,                    // enable dlog writes (debug logging)
+//     "customCliWrappers":    [
+//       { "id": "my-agent", "shimPath": "C:/tools/my-agent.ps1" }
+//     ]                                                // explicit unsupported CLI shims
 //   }
 //
 // Reads are best-effort: a missing/malformed file resolves to the defaults so
@@ -16,6 +19,15 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+
+export interface CustomCliWrapperTarget {
+  /** Stable local id used only for filenames/debug logging. */
+  id: string;
+  /** Absolute path to a text-based CLI shim (.cmd, .ps1, shell shim, etc.). */
+  shimPath: string;
+  /** Optional JS regex source used as an additional safety check. */
+  expectedPattern?: string;
+}
 
 export interface VibeAdsConfig {
   backendBaseUrl: string;
@@ -30,6 +42,9 @@ export interface VibeAdsConfig {
    *  `~/.vibe-ads/debug.enabled` sentinel were present: dlog writes events.
    *  False (or unset) = off. */
   debugMode: boolean;
+  /** Experimental explicit wrappers for unsupported terminal CLIs. Nothing
+   *  is discovered automatically; every target must name a shim path. */
+  customCliWrappers: CustomCliWrapperTarget[];
 }
 
 export const DEFAULT_POLL_MS = 90_000;
@@ -43,14 +58,15 @@ export function configPath(): string {
 
 function defaults(): VibeAdsConfig {
   return { backendBaseUrl: "", updateBaseUrl: "", localVsixPath: "",
-           updatePollIntervalMs: DEFAULT_POLL_MS, debugMode: false };
+           updatePollIntervalMs: DEFAULT_POLL_MS, debugMode: false,
+           customCliWrappers: [] };
 }
 
 export function readConfig(): VibeAdsConfig {
   const out = defaults();
   try {
     const raw = readFileSync(configPath(), "utf8");
-    const j = JSON.parse(raw) as Partial<VibeAdsConfig>;
+    const j = JSON.parse(raw) as Record<string, unknown>;
     if (typeof j.backendBaseUrl === "string") out.backendBaseUrl = j.backendBaseUrl.trim();
     if (typeof j.updateBaseUrl === "string") out.updateBaseUrl = j.updateBaseUrl.trim();
     if (typeof j.localVsixPath === "string") out.localVsixPath = j.localVsixPath.trim();
@@ -58,6 +74,20 @@ export function readConfig(): VibeAdsConfig {
       out.updatePollIntervalMs = j.updatePollIntervalMs;
     }
     if (typeof j.debugMode === "boolean") out.debugMode = j.debugMode;
+    if (Array.isArray(j.customCliWrappers)) {
+      out.customCliWrappers = j.customCliWrappers.flatMap((v): CustomCliWrapperTarget[] => {
+        if (!v || typeof v !== "object") return [];
+        const rec = v as Record<string, unknown>;
+        const id = typeof rec.id === "string" ? rec.id.trim() : "";
+        const shimPath = typeof rec.shimPath === "string" ? rec.shimPath.trim() : "";
+        const expectedPattern = typeof rec.expectedPattern === "string"
+          ? rec.expectedPattern.trim()
+          : "";
+        if (!id || !shimPath) return [];
+        return [{ id, shimPath,
+          ...(expectedPattern ? { expectedPattern } : {}) }];
+      });
+    }
   } catch { /* absent or malformed -> defaults */ }
   return out;
 }
@@ -87,6 +117,9 @@ export function ensureConfigFile(): string {
       // Debug mode. Equivalent to setting `VIBE_ADS_DEBUG=1` or touching
       // ~/.vibe-ads/debug.enabled: enables dlog writes. Off in prod.
       debugMode: false,
+      // Experimental unsupported CLI wrappers. Each entry must point at an
+      // exact text-based shim to wrap; nothing here is auto-discovered.
+      customCliWrappers: [],
     };
     try { writeFileSync(p, JSON.stringify(tmpl, null, 2) + "\n", "utf8"); }
     catch { /* best-effort */ }

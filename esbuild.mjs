@@ -82,11 +82,13 @@ copyAsset("src/adapters/claude-cli/statusline.asset.mjs",
 // The Codex thinking-shimmer injection is a shipped raw asset (NOT bundled).
 copyAsset("src/adapters/codex/block.asset.js",
           "dist/adapters/codex/block.asset.js");
-// Codex CLI wrapper templates (Windows .cmd + POSIX shell). Shipped raw.
-copyAsset("src/adapters/codex-cli/wrapper.cmd.asset",
-          "dist/adapters/codex-cli/wrapper.cmd.asset");
-copyAsset("src/adapters/codex-cli/wrapper.sh.asset",
-          "dist/adapters/codex-cli/wrapper.sh.asset");
+// Generic CLI wrapper templates (Windows .cmd/.ps1 + POSIX shell). Shipped raw.
+copyAsset("src/adapters/cli-wrapper/wrapper.cmd.asset",
+          "dist/adapters/cli-wrapper/wrapper.cmd.asset");
+copyAsset("src/adapters/cli-wrapper/wrapper.ps1.asset",
+          "dist/adapters/cli-wrapper/wrapper.ps1.asset");
+copyAsset("src/adapters/cli-wrapper/wrapper.sh.asset",
+          "dist/adapters/cli-wrapper/wrapper.sh.asset");
 // Generate the DETAILS-pane readme under dist. scripts/package.mjs copies it
 // into the temporary VSCE package root as README.md. The tracked source of
 // record is readme_extension.md; there is intentionally no bare README.md in

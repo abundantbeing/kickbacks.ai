@@ -561,6 +561,10 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
         adapter.restore();
         restoreCodexSafe(codexAdapter);
         actx.cliStatus?.restore();
+        actx.codexCliStatus?.restore();
+        for (const cliWrapper of actx.customCliStatuses) {
+          try { cliWrapper.restore(); } catch { /* ignore */ }
+        }
         statusBar.set({ kind: "killed" });
         return;
       }
@@ -860,6 +864,9 @@ export async function deactivate(): Promise<void> {
   }
   try { actx.cliStatus?.restore(); } catch { /* ignore */ }
   try { actx.codexCliStatus?.restore(); } catch { /* ignore */ }
+  for (const cliWrapper of actx.customCliStatuses) {
+    try { cliWrapper.restore(); } catch { /* ignore */ }
+  }
   if (!userWantsPatched) {
     try {
       if (actx.codexAdapter) actx.codexAdapter.restore({ keepCsp: true });
@@ -874,6 +881,7 @@ export async function deactivate(): Promise<void> {
   if (actx.debugCtl) { await boundedStop(actx.debugCtl.dispose()); actx.debugCtl = null; }
   actx.cliStatus = null;
   actx.codexCliStatus = null;
+  actx.customCliStatuses = [];
   actx.ccAdapter = null;
   actx.codexAdapter = null;
   override = null;

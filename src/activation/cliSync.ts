@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { existsSync } from "node:fs";
 import * as vscode from "vscode";
 import type { TargetAdapter } from "../adapters/types";
@@ -11,6 +11,7 @@ import { ClaudeCliStatuslineAdapter } from "../adapters/claude-cli/adapter";
 import { detectClaudeCliSpinnerSupport } from "../adapters/claude-cli/cliVersion";
 import { notifyOutdatedCli } from "./outdatedCliNotice";
 import { CodexCliWrapperAdapter } from "../adapters/codex-cli/adapter";
+import { CliWrapperAdapter } from "../adapters/cli-wrapper/adapter";
 import { writeCliAdCache, cliSessionActive, shouldCountCliImpression,
   shouldCountSpinnerImpression, FRESH_MS }
   from "../adapters/claude-cli/cliAd";
@@ -20,6 +21,7 @@ import { cliMode, webviewMode } from "../modes";
 import { servingVerdict } from "../servingGate";
 import type { ActivationContext } from "./context";
 import { restoreCodexSafe } from "./commands";
+import { readConfig, type CustomCliWrapperTarget } from "../config";
 
 export interface CliSyncDeps {
   actx: ActivationContext;
@@ -40,24 +42,107 @@ export interface CliSyncDeps {
   reapplyCodex: (() => void) | null;
 }
 
-/** Resolve the npm-installed Codex CLI shim path, or null if not present. */
-export function locateCodexCliShim(): string | null {
+function commandShimNames(commandName: string): string[] {
+  return process.platform === "win32"
+    ? [`${commandName}.ps1`, `${commandName}.cmd`, `${commandName}.bat`, commandName]
+    : [commandName];
+}
+
+function cleanPathDir(raw: string): string {
+  return raw.trim().replace(/^"+|"+$/g, "");
+}
+
+function uniqueExisting(paths: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of paths) {
+    try {
+      if (!p || seen.has(p) || !existsSync(p)) continue;
+      seen.add(p);
+      out.push(p);
+    } catch { /* ignore bad PATH entries */ }
+  }
+  return out;
+}
+
+/** Resolve text shims for a command from the first PATH directory containing
+ *  it. On Windows this returns sibling .ps1/.cmd shims from that active dir so
+ *  PowerShell and cmd.exe invocations are both covered. */
+export function locateCliShimsOnPath(commandName: string,
+                                     envPath = process.env.PATH || ""): string[] {
+  try {
+    const names = commandShimNames(commandName);
+    for (const rawDir of envPath.split(delimiter)) {
+      const dir = cleanPathDir(rawDir);
+      if (!dir) continue;
+      const hits = uniqueExisting(names.map((name) => join(dir, name)));
+      if (hits.length) return hits;
+    }
+    return [];
+  } catch { return []; }
+}
+
+/** Resolve npm-installed Codex CLI shim paths, or an empty array if absent. */
+export function locateCodexCliShims(): string[] {
   try {
     if (process.platform === "win32") {
+      const pathHits = locateCliShimsOnPath("codex");
+      if (pathHits.length) return pathHits;
       const appData = process.env.APPDATA;
-      if (!appData) return null;
-      const p = join(appData, "npm", "codex.cmd");
-      return existsSync(p) ? p : null;
+      if (!appData) return [];
+      return uniqueExisting([
+        join(appData, "npm", "codex.ps1"),
+        join(appData, "npm", "codex.cmd"),
+      ]);
     }
+    const pathHits = locateCliShimsOnPath("codex");
+    if (pathHits.length) return pathHits.slice(0, 1);
     const cands = [
       "/usr/local/bin/codex",
       "/opt/homebrew/bin/codex",
       join(homedir(), ".npm-global", "bin", "codex"),
       join(homedir(), ".local", "bin", "codex"),
     ];
-    for (const c of cands) if (existsSync(c)) return c;
+    return uniqueExisting(cands).slice(0, 1);
+  } catch { return []; }
+}
+
+/** Resolve the primary npm-installed Codex CLI shim path, or null if absent. */
+export function locateCodexCliShim(): string | null {
+  return locateCodexCliShims()[0] ?? null;
+}
+
+function markerId(id: string): string {
+  return id.replace(/[^a-z0-9_-]+/gi, "-").replace(/^-+|-+$/g, "")
+    .slice(0, 48) || "custom-cli";
+}
+
+function customCliAdapter(t: CustomCliWrapperTarget, home: string): TargetAdapter | null {
+  try {
+    const id = markerId(t.id);
+    let expectedPattern: RegExp | undefined;
+    if (t.expectedPattern) expectedPattern = new RegExp(t.expectedPattern);
+    return new CliWrapperAdapter({
+      name: `custom-cli-wrapper:${id}`,
+      shimPath: t.shimPath,
+      home,
+      marker: `VIBE-ADS-CUSTOM-CLI-${id}`,
+      adFileName: `custom-cli-${id}-ad.txt`,
+      label: t.id,
+      expectedPattern,
+      incompatibleReason: `custom CLI ${t.id} did not match expected pattern`,
+    });
+  } catch (e) {
+    dlog("ext", "custom-cli.skip", { id: t.id, reason: errMsg(e) });
     return null;
-  } catch { return null; }
+  }
+}
+
+function cliWrappers(actx: ActivationContext): TargetAdapter[] {
+  return [
+    ...(actx.codexCliStatus ? [actx.codexCliStatus] : []),
+    ...actx.customCliStatuses,
+  ];
 }
 
 /** Handle returned by setupCliSync: an imperative trigger to re-sync the CLI
@@ -92,12 +177,26 @@ export function setupCliSync(deps: CliSyncDeps): CliSyncHandle {
 
   // Codex CLI banner wrapper (off by default; sentinel-gated).
   if (codexCliEnabled() && !actx.codexCliStatus) {
-    const codexShim = locateCodexCliShim();
-    if (codexShim) {
-      actx.codexCliStatus = new CodexCliWrapperAdapter(codexShim, homedir());
-      dlog("ext", "codex-cli.wired", { shim: codexShim });
+    const codexShims = locateCodexCliShims();
+    if (codexShims.length) {
+      const codexAdapters = codexShims.map((shim) =>
+        new CodexCliWrapperAdapter(shim, homedir()));
+      actx.codexCliStatus = codexAdapters[0] ?? null;
+      actx.customCliStatuses.push(...codexAdapters.slice(1));
+      dlog("ext", "codex-cli.wired", { shims: codexShims });
     } else {
       dlog("ext", "codex-cli.skip", { reason: "shim-not-found" });
+    }
+  }
+  if (!actx.customCliStatuses.some((a) => a.name.startsWith("custom-cli-wrapper:"))) {
+    const customTargets = readConfig().customCliWrappers;
+    for (const target of customTargets) {
+      const custom = customCliAdapter(target, homedir());
+      if (custom) {
+        actx.customCliStatuses.push(custom);
+        dlog("ext", "custom-cli.wired",
+          { name: custom.name, shim: target.shimPath });
+      }
     }
   }
 
@@ -124,24 +223,25 @@ export function setupCliSync(deps: CliSyncDeps): CliSyncHandle {
             loopbackPort: 0, loopbackToken: "", loopbackBase: "" });
           writeCliAdCache(homedir(), { adText: ad.adText,
             iconRef: ad.iconRef, iconUrl: ad.iconUrl, clickUrl: ad.clickUrl });
-          // Codex CLI wrapper.
-          if (actx.codexCliStatus) {
+          // Optional CLI shim wrappers (Codex CLI + explicit custom shims).
+          for (const cliWrapper of cliWrappers(actx)) {
             try {
-              const pfCx = actx.codexCliStatus.preflight();
+              const pfCx = cliWrapper.preflight();
               if (pfCx.compatible) {
-                const r = actx.codexCliStatus.applyPatch({ tier: 0,
+                const r = cliWrapper.applyPatch({ tier: 0,
                   adText: ad.adText, iconRef: ad.iconRef, iconUrl: ad.iconUrl,
                   clickToken: "", clickUrl: ad.clickUrl,
-                  corr: "codex-cli." + ad.adId,
+                  corr: cliWrapper.name + "." + ad.adId,
                   loopbackPort: 0, loopbackToken: "", loopbackBase: "" });
-                dlog("ext", "codex-cli.applyPatch",
-                  { ok: r.ok, reason: r.reason });
+                dlog("ext", "cli-wrapper.applyPatch",
+                  { name: cliWrapper.name, ok: r.ok, reason: r.reason });
               } else {
-                dlog("ext", "codex-cli.skip", { reason: pfCx.reason });
+                dlog("ext", "cli-wrapper.skip",
+                  { name: cliWrapper.name, reason: pfCx.reason });
               }
             } catch (e) {
-              dlog("ext", "codex-cli.error",
-                { msg: errMsg(e) });
+              dlog("ext", "cli-wrapper.error",
+                { name: cliWrapper.name, msg: errMsg(e) });
             }
           }
           if (shouldCountCliImpression({ signedIn: !!auth.accessToken(),
@@ -180,7 +280,9 @@ export function setupCliSync(deps: CliSyncDeps): CliSyncHandle {
         }
       } else {
         actx.cliStatus!.restore();
-        try { actx.codexCliStatus?.restore(); } catch { /* ignore */ }
+        for (const cliWrapper of cliWrappers(actx)) {
+          try { cliWrapper.restore(); } catch { /* ignore */ }
+        }
       }
     } catch { /* prime directive: never break activation */ }
   };

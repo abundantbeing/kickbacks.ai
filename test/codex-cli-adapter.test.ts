@@ -24,6 +24,11 @@ const PRISTINE_SH =
   "// @openai/codex shim — boots node + codex.js\n" +
   'import { spawn } from "node:child_process";\n';
 
+const PRISTINE_PS1 =
+  "$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n" +
+  '& "node.exe" "$basedir\\node_modules\\@openai\\codex\\bin\\codex.js" $args\n' +
+  "exit $LASTEXITCODE\n";
+
 function patchParams(overrides: Partial<PatchParams> = {}): PatchParams {
   return {
     tier: 0,
@@ -212,12 +217,44 @@ describe("CodexCliWrapperAdapter — POSIX shim", () => {
   });
 });
 
+describe("CodexCliWrapperAdapter — PowerShell .ps1 shim", () => {
+  function setup(content = PRISTINE_PS1) {
+    const home = mkdtempSync(join(tmpdir(), "kb-cxcli-ps1-"));
+    const shimDir = join(home, "npm");
+    mkdirSync(shimDir, { recursive: true });
+    const shim = join(shimDir, "codex.ps1");
+    writeFileSync(shim, content);
+    return { home, shim, backup: join(shimDir, "codex.vibe-ads-orig.ps1"),
+             adFile: join(home, ".vibe-ads", "codex-cli-ad.txt") };
+  }
+
+  it("preflight: compatible on an npm PowerShell shim", () => {
+    const { home, shim } = setup();
+    const a = new CodexCliWrapperAdapter(shim, home);
+    expect(a.preflight().compatible).toBe(true);
+  });
+
+  it("applyPatch: writes PowerShell wrapper and preserves the pristine shim", () => {
+    const { home, shim, backup, adFile } = setup();
+    const a = new CodexCliWrapperAdapter(shim, home);
+    const r = a.applyPatch(patchParams());
+    expect(r.ok).toBe(true);
+    const wrapper = readFileSync(shim, "utf8");
+    expect(wrapper).toContain("VIBE-ADS-CODEX-CLI");
+    expect(wrapper).toContain(backup);
+    expect(readFileSync(backup, "utf8")).toBe(PRISTINE_PS1);
+    expect(readFileSync(adFile, "utf8")).toBe("Test Ad XYZ\n");
+  });
+});
+
 describe("resolveWrapperAsset", () => {
   it("picks the .cmd asset on Windows, .sh on POSIX", () => {
-    const dir = join(__dirname, "..", "src", "adapters", "codex-cli");
+    const dir = join(__dirname, "..", "src", "adapters", "cli-wrapper");
     const winAsset = resolveWrapperAsset(dir, true);
     const posixAsset = resolveWrapperAsset(dir, false);
     expect(winAsset.endsWith("wrapper.cmd.asset")).toBe(true);
     expect(posixAsset.endsWith("wrapper.sh.asset")).toBe(true);
+    expect(existsSync(winAsset)).toBe(true);
+    expect(existsSync(posixAsset)).toBe(true);
   });
 });

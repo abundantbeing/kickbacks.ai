@@ -61,6 +61,7 @@ Four surfaces, one extension:
 | **Thinking-shimmer** | Codex VS Code panel | A compatible extension build |
 | **Status-bar line** | Claude Code terminal CLI | Any Claude Code version |
 | **Spinner verb** | Claude Code terminal CLI | Claude Code **2.1.143+** |
+| **Startup banner** | Explicitly configured terminal CLI shims | Experimental `customCliWrappers` config |
 
 VS Code surfaces work on local, Remote-SSH, devcontainers, and code-server.
 Older CLIs just keep their stock verbs — nothing breaks.
@@ -90,7 +91,7 @@ transparency: you can read exactly what runs on your machine.
 
 ```
 src/
-  adapters/        per-tool injection (claude-code, codex, claude-cli, codex-cli)
+  adapters/        per-tool injection (claude-code, codex, claude-cli, codex-cli, cli-wrapper)
   activation/      lifecycle: ad rotation, self-update, status bar, injection
   auth/            sign-in + OS-keychain-sealed token vault
   metrics/         impression / view-threshold / click telemetry (idempotent)
@@ -111,6 +112,27 @@ npm run build       # esbuild → dist/
 npm test            # vitest — the editor-safety net
 npm run package     # produce the .vsix
 ```
+
+### Experimental CLI wrappers
+
+Unsupported terminal agents can opt into a reversible startup banner by adding
+explicit shim paths to `~/.vibe-ads/config.json`:
+
+```json
+{
+  "customCliWrappers": [
+    {
+      "id": "my-agent",
+      "shimPath": "C:/tools/my-agent.ps1",
+      "expectedPattern": "@my/agent"
+    }
+  ]
+}
+```
+
+Kickbacks does not auto-discover arbitrary tools. Each entry must point at a
+text-based CLI shim (`.ps1`, `.cmd`, or shell shim), and `expectedPattern` can
+be used as an extra safety check before the file is wrapped.
 
 ## 📜 License
 

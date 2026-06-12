@@ -14,6 +14,7 @@ export interface ActivationContext {
   debugCtl: DebugController | null;
   cliStatus: ClaudeCliStatuslineAdapter | null;
   codexCliStatus: CodexCliWrapperAdapter | null;
+  customCliStatuses: TargetAdapter[];
   ccAdapter: TargetAdapter | null;
   codexAdapter: TargetAdapter | null;
   lastCliAdId: string | null;
@@ -29,6 +30,7 @@ export function createActivationContext(): ActivationContext {
     debugCtl: null,
     cliStatus: null,
     codexCliStatus: null,
+    customCliStatuses: [],
     ccAdapter: null,
     codexAdapter: null,
     lastCliAdId: null,

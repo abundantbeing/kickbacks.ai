@@ -1,0 +1,20 @@
+# ===== __VIBE_ADS_MARKER__ =====
+# Reversible Kickbacks wrapper around "__VIBE_ADS_LABEL__".
+# Prints a one-line ad banner read from "__VIBE_ADS_AD_PATH__" then
+# delegates to the pristine shim at "__VIBE_ADS_BACKUP__".
+$__KB_AD_FILE = "__VIBE_ADS_AD_PATH__"
+$__KB_BACKUP = "__VIBE_ADS_BACKUP__"
+$__KB_AD = "Earning Kickback"
+try {
+  if (Test-Path -LiteralPath $__KB_AD_FILE) {
+    $__KB_LINE = Get-Content -LiteralPath $__KB_AD_FILE -TotalCount 1 -ErrorAction SilentlyContinue
+    if ($null -ne $__KB_LINE -and [string]$__KB_LINE -ne "") {
+      $__KB_AD = [string]$__KB_LINE
+    }
+  }
+} catch {}
+Write-Host ""
+Write-Host "  [ad]  $__KB_AD"
+Write-Host ""
+& $__KB_BACKUP @args
+exit $LASTEXITCODE
